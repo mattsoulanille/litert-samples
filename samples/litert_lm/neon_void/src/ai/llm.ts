@@ -116,7 +116,15 @@ export function ensureLlm(onProgress?: LlmProgressListener): Promise<void> {
   if (!enginePromise) {
     const model = getLocalModel();
     enginePromise = call(
-      { op: 'load', url: model.url, bytes: model.bytes, maxNumTokens: LLM_MAX_NUM_TOKENS, prefillBatchSizes: prefillBatchSizes() },
+      {
+        op: 'load',
+        url: model.url,
+        bytes: model.bytes,
+        maxNumTokens: LLM_MAX_NUM_TOKENS,
+        prefillBatchSizes: prefillBatchSizes(),
+        headChunkedAttentionMib: model.headChunkedAttentionMib,
+        kvCacheType: model.kvCacheType,
+      },
       { onProgress },
     )
       .then(() => undefined)

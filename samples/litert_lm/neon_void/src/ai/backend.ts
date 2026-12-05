@@ -42,6 +42,17 @@ export interface LocalModelSpec {
    * newer engine resolves template grammar mismatches around tool calls.
    */
   constrainedDecoding: boolean;
+  /**
+   * Target size in MiB for splitting multi-token GQA prefill attention scores
+   * across query-head chunks to reduce peak intermediate score buffer size.
+   * Unset uses the engine default.
+   */
+  headChunkedAttentionMib?: number;
+  /**
+   * KV cache quantization type on global attention layers for supported
+   * Artisan GPU models. Unset uses the engine default.
+   */
+  kvCacheType?: 'default' | 'int8';
 }
 
 export const LOCAL_MODELS: Record<LocalModel, LocalModelSpec> = {
@@ -60,6 +71,8 @@ export const LOCAL_MODELS: Record<LocalModel, LocalModelSpec> = {
     bytes: 15_786_524_672,
     thinking: false,
     constrainedDecoding: false,
+    headChunkedAttentionMib: 32,
+    kvCacheType: 'int8',
   },
 };
 

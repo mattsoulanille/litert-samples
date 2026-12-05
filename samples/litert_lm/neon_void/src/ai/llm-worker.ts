@@ -29,7 +29,16 @@
 import type { Conversation, ConversationConfig, Engine, EngineSettings, GpuArtisanConfig } from '@litert-lm/core';
 
 type Req =
-  | { id: number; op: 'load'; url: string; bytes: number; maxNumTokens: number; prefillBatchSizes?: number[] | undefined }
+  | {
+      id: number;
+      op: 'load';
+      url: string;
+      bytes: number;
+      maxNumTokens: number;
+      prefillBatchSizes?: number[] | undefined;
+      headChunkedAttentionMib?: number | undefined;
+      kvCacheType?: 'default' | 'int8' | undefined;
+    }
   | { id: number; op: 'create'; config: ConversationConfig }
   | { id: number; op: 'send'; conv: number; message: string }
   | { id: number; op: 'stream'; conv: number; message: string }
@@ -132,7 +141,7 @@ let nextConv = 1;
 /** Cache Storage keyed by model URL; streams straight into the engine. */
 async function loadEngine(req: Extract<Req, { op: 'load' }>): Promise<void> {
   const core = await import('@litert-lm/core');
-  const { Backend, Engine } = core;
+  const { Backend, Engine, KvCacheType } = core;
   const report = (phase: string, loaded = 0, total = 0, message?: string): void =>
     post({ id: req.id, type: 'progress', phase, loaded, total, ...(message !== undefined ? { message } : {}) });
 
@@ -177,7 +186,13 @@ async function loadEngine(req: Extract<Req, { op: 'load' }>): Promise<void> {
         enable_external_embeddings: false,
         use_submodel: true,
         use_autosized_ringbuffers: true,
-      } satisfies GpuArtisanConfig,
+        ...(req.headChunkedAttentionMib !== undefined
+          ? { head_chunked_attention_mib: req.headChunkedAttentionMib }
+          : {}),
+        ...(req.kvCacheType !== undefined
+          ? { kv_cache_type: req.kvCacheType === 'int8' ? KvCacheType.INT8 : KvCacheType.DEFAULT }
+          : {}),
+      } satisfies Partial<GpuArtisanConfig>,
     },
   } satisfies EngineSettings;
   engine = await Engine.create(settings);
