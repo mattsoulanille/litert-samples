@@ -88,6 +88,12 @@ export function getLocalModel(): LocalModelSpec {
   return LOCAL_MODELS[localModel];
 }
 
+const modelListeners = new Set<() => void>();
+export function onLocalModelChange(cb: () => void): () => void {
+  modelListeners.add(cb);
+  return () => void modelListeners.delete(cb);
+}
+
 /** Persist the choice; the engine loads one model per page, so a reload applies it. */
 export function setLocalModel(id: LocalModel): void {
   localModel = id;
@@ -96,6 +102,7 @@ export function setLocalModel(id: LocalModel): void {
   } catch {
     /* storage unavailable */
   }
+  for (const cb of modelListeners) cb();
 }
 
 /**

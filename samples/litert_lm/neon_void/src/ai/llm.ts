@@ -23,7 +23,7 @@ export type LlmPhase = Exclude<LlmLoadPhase, 'idle'>;
 // Worker (llm-worker.ts) so its tokenization, sampling and wasm loop stay off
 // the frame budget. The engine and every conversation live in the worker;
 // this module hands out proxies with the Conversation surface the generator
-// and AutoToolChat use (sendMessage, sendMessageStreaming, getTokenCount,
+// and AutoToolChat use (sendMessage, sendMessageStreaming, cancel, getTokenCount,
 // getHistory, delete). One engine per page; the model choice is read once.
 
 // Engine context window. 128000 — deliberately not a power of two, which
@@ -94,15 +94,23 @@ function getWorker(): Worker {
   return worker;
 }
 
+function callWithId(
+  msg: Record<string, unknown>,
+  opts: { onProgress?: LlmProgressListener | undefined; onChunk?: ((v: unknown) => void) | undefined } = {},
+): { id: number; promise: Promise<unknown> } {
+  const id = nextId++;
+  const promise = new Promise((resolve, reject) => {
+    pending.set(id, { resolve, reject, ...opts });
+    getWorker().postMessage({ id, ...msg });
+  });
+  return { id, promise };
+}
+
 function call(
   msg: Record<string, unknown>,
   opts: { onProgress?: LlmProgressListener | undefined; onChunk?: ((v: unknown) => void) | undefined } = {},
 ): Promise<unknown> {
-  const id = nextId++;
-  return new Promise((resolve, reject) => {
-    pending.set(id, { resolve, reject, ...opts });
-    getWorker().postMessage({ id, ...msg });
-  });
+  return callWithId(msg, opts).promise;
 }
 
 let enginePromise: Promise<void> | null = null;
@@ -147,13 +155,39 @@ class WorkerConversation {
 
   sendMessageStreaming(message: string): ReadableStream<Message> {
     const id = this.id;
+    let cancelled = false;
+    let streamReqId = 0;
     return new ReadableStream<Message>({
       start(controller) {
-        call({ op: 'stream', conv: id, message }, { onChunk: (v) => controller.enqueue(v as Message) })
-          .then(() => controller.close())
-          .catch((err: unknown) => controller.error(err));
+        const req = callWithId(
+          { op: 'stream', conv: id, message },
+          {
+            onChunk: (v) => {
+              if (!cancelled) controller.enqueue(v as Message);
+            },
+          },
+        );
+        streamReqId = req.id;
+        req.promise
+          .then(() => {
+            if (!cancelled) controller.close();
+          })
+          .catch((err: unknown) => {
+            if (!cancelled) controller.error(err);
+          });
+      },
+      cancel() {
+        cancelled = true;
+        if (streamReqId) {
+          pending.delete(streamReqId);
+          getWorker().postMessage({ id: 0, op: 'cancelStream', streamId: streamReqId });
+        }
       },
     });
+  }
+
+  cancel(): void {
+    getWorker().postMessage({ id: 0, op: 'cancel', conv: this.id });
   }
 
   getTokenCount(): Promise<number> {

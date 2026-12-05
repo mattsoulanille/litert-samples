@@ -26,7 +26,7 @@
 // that throws and no document, so both are shimmed below to fetch the script
 // and evaluate it in the worker's global scope, which is all the loader needs.
 
-import type { Conversation, ConversationConfig, Engine, EngineSettings, GpuArtisanConfig } from '@litert-lm/core';
+import type { Conversation, ConversationConfig, Engine, EngineSettings, GpuArtisanConfig, Message } from '@litert-lm/core';
 
 type Req =
   | {
@@ -42,6 +42,8 @@ type Req =
   | { id: number; op: 'create'; config: ConversationConfig }
   | { id: number; op: 'send'; conv: number; message: string }
   | { id: number; op: 'stream'; conv: number; message: string }
+  | { id: number; op: 'cancelStream'; streamId: number }
+  | { id: number; op: 'cancel'; conv: number }
   | { id: number; op: 'tokens'; conv: number }
   | { id: number; op: 'history'; conv: number }
   | { id: number; op: 'delete'; conv: number };
@@ -136,6 +138,7 @@ if (typeof (globalThis as { document?: unknown }).document === 'undefined') {
 // --- engine + conversations -------------------------------------------------
 let engine: Engine | null = null;
 const conversations = new Map<number, Conversation>();
+const activeStreams = new Map<number, { convId: number; reader: ReadableStreamDefaultReader<Message> }>();
 let nextConv = 1;
 
 /** Cache Storage keyed by model URL; streams straight into the engine. */
@@ -274,12 +277,39 @@ async function handle(req: Req): Promise<void> {
     }
     case 'stream': {
       const reader = conv(req.conv).sendMessageStreaming(req.message).getReader();
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        post({ id: req.id, type: 'chunk', value: plain(value) });
+      activeStreams.set(req.id, { convId: req.conv, reader });
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          post({ id: req.id, type: 'chunk', value: plain(value) });
+        }
+      } finally {
+        activeStreams.delete(req.id);
       }
       post({ id: req.id, type: 'done' });
+      return;
+    }
+    case 'cancelStream': {
+      const entry = activeStreams.get(req.streamId);
+      if (entry) {
+        activeStreams.delete(req.streamId);
+        await entry.reader.cancel().catch(() => undefined);
+      }
+      return;
+    }
+    case 'cancel': {
+      let cancelledStream = false;
+      for (const [streamId, entry] of activeStreams) {
+        if (entry.convId === req.conv) {
+          activeStreams.delete(streamId);
+          cancelledStream = true;
+          await entry.reader.cancel().catch(() => undefined);
+        }
+      }
+      if (!cancelledStream) {
+        conversations.get(req.conv)?.cancel();
+      }
       return;
     }
     case 'tokens':
@@ -289,6 +319,12 @@ async function handle(req: Req): Promise<void> {
       post({ id: req.id, type: 'result', value: plain(await conv(req.conv).getHistory()) });
       return;
     case 'delete': {
+      for (const [streamId, entry] of activeStreams) {
+        if (entry.convId === req.conv) {
+          activeStreams.delete(streamId);
+          await entry.reader.cancel().catch(() => undefined);
+        }
+      }
       const c = conversations.get(req.conv);
       conversations.delete(req.conv);
       if (c) await c.delete();
@@ -301,6 +337,8 @@ async function handle(req: Req): Promise<void> {
 self.onmessage = (ev: MessageEvent<Req>) => {
   const req = ev.data;
   handle(req).catch((err: unknown) => {
-    post({ id: req.id, type: 'error', message: String((err as Error)?.message ?? err) });
+    if (req.id !== 0) {
+      post({ id: req.id, type: 'error', message: String((err as Error)?.message ?? err) });
+    }
   });
 };

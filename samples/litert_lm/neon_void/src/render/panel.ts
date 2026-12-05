@@ -18,7 +18,7 @@ import javascript from 'highlight.js/lib/languages/javascript';
 import { debugLogEvent, onDebugDef, onDebugStream, onPanelStream, onToolProgress, type ToolCallProgress } from '../game/debug';
 import { vfsList, vfsRead } from '../ai/vfs';
 import { autoDirectorEnabled, requestCustomEnemy, setAutoDirectorEnabled } from '../ai/enemy-generator';
-import { cycleThinking, describeThinking, getLocalModel, onThinkingChange, setLocalModel } from '../ai/backend';
+import { cycleThinking, describeThinking, getLocalModel, onLocalModelChange, onThinkingChange, setLocalModel } from '../ai/backend';
 import { S } from '../game/state';
 import { clamp } from '../game/utils';
 
@@ -234,6 +234,10 @@ export function initPanel(): void {
     backendToggle.textContent = 'MODEL: ' + getLocalModel().id.toUpperCase();
   };
   renderBackend();
+  onLocalModelChange(() => {
+    renderBackend();
+    renderThink();
+  });
   // Cycles between the on-device models (E4B <-> 26B). The engine loads one
   // model per page, so switching reloads the page at the menu (or takes
   // effect on the next reload mid-run).
@@ -244,8 +248,6 @@ export function initPanel(): void {
       debugLogEvent(null, `director model: on-device ${getLocalModel().label} (applies on reload)`);
       if (S.state === 'menu') location.reload();
     }
-    renderBackend();
-    renderThink();
   });
   autoToggle?.addEventListener('click', () => {
     setAutoDirectorEnabled(!autoDirectorEnabled());
